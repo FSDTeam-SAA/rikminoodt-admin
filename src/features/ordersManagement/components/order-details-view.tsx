@@ -59,6 +59,11 @@ export function OrderDetailsView({ orderId = "ORD-258" }: OrderDetailsViewProps)
   } | null>(null)
   const [sendError, setSendError] = React.useState<string>("")
   const [syncError, setSyncError] = React.useState<string>("")
+  const [failedPreviewPages, setFailedPreviewPages] = React.useState<Record<string, boolean>>({})
+
+  React.useEffect(() => {
+    setFailedPreviewPages({})
+  }, [activeOrder.id, activeOrder._id])
 
   React.useEffect(() => {
     return () => {
@@ -822,32 +827,75 @@ export function OrderDetailsView({ orderId = "ORD-258" }: OrderDetailsViewProps)
 
         {/* Real Book Pages Grid */}
         <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3.5">
-          {bookPages.map((p, idx) => (
-            <div
-              key={idx}
-              className="flex flex-col items-center group cursor-pointer"
-              title={`Page ${p.pageNumber || idx + 1}: Click to read in Flipbook`}
-              onClick={() => {
-                setReaderInitialPage(p.pageNumber || idx + 1)
-                setIsReaderOpen(true)
-              }}
-            >
-              <div className="relative w-full aspect-[2/3] max-h-44 rounded-[5px] overflow-hidden shadow-2xs border border-slate-200/80 group-hover:-translate-y-1.5 transition-all duration-200 bg-stone-100">
-                <img
-                  src={p.imageUrl}
-                  alt={`Page ${p.pageNumber || idx + 1}`}
-                  className="w-full h-full object-cover"
-                />
-                <div className="absolute inset-0 bg-stone-900/50 opacity-0 group-hover:opacity-100 transition-opacity duration-200 flex flex-col items-center justify-center gap-1 text-white">
-                  <Eye className="w-5 h-5 text-white" />
-                  <span className="text-[10px] font-bold uppercase">Read</span>
+          {bookPages.map((p, idx) => {
+            const pageNum = p.pageNumber || idx + 1
+            const pageKey = `${pageNum}-${idx}`
+            const hasImage = Boolean(p.imageUrl && p.imageUrl.trim()) && !failedPreviewPages[pageKey]
+            const fallbackText =
+              p.text?.trim() ||
+              (p.kind === "welcome" ? activeOrder.bookForeword?.trim() : "") ||
+              (p.kind === "finalMessage" ? activeOrder.bookBackCoverText?.trim() : "") ||
+              activeOrder.bookTitle ||
+              "Storybook Page"
+            const pageHeading =
+              p.title?.trim() ||
+              (p.kind === "welcome"
+                ? "Foreword"
+                : p.kind === "finalMessage"
+                  ? "The End"
+                  : "")
+
+            return (
+              <div
+                key={pageKey}
+                className="flex flex-col items-center group cursor-pointer"
+                title={`Page ${pageNum}: Click to read in Flipbook`}
+                onClick={() => {
+                  setReaderInitialPage(pageNum)
+                  setIsReaderOpen(true)
+                }}
+              >
+                <div className="relative w-full aspect-[2/3] max-h-44 rounded-[5px] overflow-hidden shadow-2xs border border-slate-200/80 group-hover:-translate-y-1.5 transition-all duration-200 bg-stone-100">
+                  {hasImage ? (
+                    <img
+                      src={p.imageUrl}
+                      alt={`Page ${pageNum}`}
+                      onError={() =>
+                        setFailedPreviewPages((prev) => ({ ...prev, [pageKey]: true }))
+                      }
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="relative flex h-full w-full flex-col items-center justify-center bg-[linear-gradient(165deg,#FFFDF9_0%,#FFF4E8_100%)] p-2.5 text-center select-none">
+                      {/* Miniature storybook corner accents */}
+                      <span aria-hidden="true" className="pointer-events-none absolute -left-3 -top-3 size-8 rounded-full border border-dashed border-[#88B6CF]/70" />
+                      <span aria-hidden="true" className="pointer-events-none absolute right-2 top-2 text-[9px] text-[#F5B44C]">★</span>
+                      <span aria-hidden="true" className="pointer-events-none absolute left-2.5 bottom-6 size-1.5 rounded-full bg-[#F6A291]/80" />
+                      <span aria-hidden="true" className="pointer-events-none absolute right-3 top-6 size-1.5 rounded-full bg-[#BCCABB]/90" />
+
+                      <div className="relative z-10 flex w-full flex-col items-center gap-1 rounded border border-[#EFE2D3]/90 bg-white/75 px-2 py-2.5 shadow-[0_1px_4px_rgba(81,39,74,0.05)]">
+                        {pageHeading && (
+                          <span className="font-serif text-[8px] font-bold uppercase tracking-wider text-[#B75E78] line-clamp-1">
+                            {pageHeading}
+                          </span>
+                        )}
+                        <p className="font-serif text-[8px] leading-[1.35] text-[#4A3D4C] line-clamp-6">
+                          {fallbackText}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                  <div className="absolute inset-0 bg-stone-900/50 opacity-0 group-hover:opacity-100 transition-opacity duration-200 flex flex-col items-center justify-center gap-1 text-white">
+                    <Eye className="w-5 h-5 text-white" />
+                    <span className="text-[10px] font-bold uppercase">Read</span>
+                  </div>
+                  <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded-xs bg-black/65 text-[10px] text-white font-semibold">
+                    Page {pageNum}
+                  </span>
                 </div>
-                <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded-xs bg-black/65 text-[10px] text-white font-semibold">
-                  Page {p.pageNumber || idx + 1}
-                </span>
               </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
       </div>
 
