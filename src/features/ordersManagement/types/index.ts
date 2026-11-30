@@ -37,6 +37,17 @@ export interface OrderItem {
   paymentMethod?: string
   copies?: number
   pricePerCopy?: number
+  giftBox?: boolean
+  giftBoxFee?: number
+  shippingFee?: number
+  paidAt?: string
+  printApiOrderId?: string
+  printApiStatus?: string
+  printApiSentAt?: string
+  printApiError?: string
+  printPageCount?: number
+  printFilesUploadedAt?: string
+  trackingUrl?: string
   bookCreatorName?: string
   bookForeword?: string
   bookBackCoverText?: string

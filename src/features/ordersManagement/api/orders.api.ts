@@ -207,6 +207,125 @@ function mapFrontendStatusToBackend(status?: string): string | undefined {
   }
 }
 
+function mapBackendOrder(o: any, fallbackId?: string): OrderItem {
+  const bookPages = (o.book?.pages || []).map((p: any, idx: number) => ({
+    pageNumber: p.pageNumber || idx + 1,
+    text: p.text || "",
+    imageUrl: p.imageUrl || p.illustrationUrl || "",
+    kind: p.kind,
+    storyPageNumber: p.storyPageNumber,
+    title: p.title,
+  }))
+
+  return {
+    id: o._id ? `ORD-${o._id.toString().slice(-4).toUpperCase()}` : fallbackId || "ORD-000",
+    _id: o._id,
+    customerName: o.user?.name || "Customer",
+    customerAvatar: o.user?.profileImage || DEFAULT_CUSTOMER_AVATAR,
+    email: o.user?.email || "customer@example.com",
+    memberSince: o.user?.createdAt
+      ? new Date(o.user.createdAt).toLocaleDateString("en-US")
+      : "N/A",
+    bookId: o.book?._id,
+    bookTitle:
+      o.book?.title ||
+      (o.book?.theme ? o.book.theme.replace(/_/g, " ") : "Custom Storybook"),
+    bookCover:
+      o.book?.coverImageUrl ||
+      o.book?.pages?.[0]?.imageUrl ||
+      "/books/ben.jpg",
+    bookPages: bookPages.length > 0 ? bookPages : undefined,
+    bookCreatorName: o.book?.creatorName,
+    bookForeword: o.book?.foreword,
+    bookBackCoverText: o.book?.backCoverText,
+    bookFont: o.book?.font,
+    bookTitlePosition: o.book?.titlePosition,
+    bookLanguage: o.book?.language,
+    pdfUrl: o.book?.pdfUrl,
+    booksPrinted: `${o.quantity || 1} Copy`,
+    amount: `€${Number(o.totalAmount || o.quantity * o.pricePerCopy || 0).toFixed(2)}`,
+    status: mapBackendStatusToFrontend(o.status),
+    rawStatus: o.status,
+    orderDate: o.createdAt
+      ? new Date(o.createdAt).toLocaleDateString("en-US", {
+          day: "numeric",
+          month: "short",
+          year: "numeric",
+        })
+      : "N/A",
+    createdAt: o.createdAt,
+    paidAt: o.paidAt,
+    paymentMethod: o.stripeSessionId ? "Credit Card (Stripe)" : "Credit Card",
+    copies: o.quantity || 1,
+    pricePerCopy: o.pricePerCopy,
+    giftBox: Boolean(o.giftBox),
+    giftBoxFee: o.giftBoxFee ?? 0,
+    shippingFee: o.shippingFee ?? 0,
+    printApiOrderId: o.printApiOrderId,
+    printApiStatus: o.printApiStatus,
+    printApiSentAt: o.printApiSentAt,
+    printApiError: o.printApiError,
+    printPageCount: o.printPageCount,
+    printFilesUploadedAt: o.printFilesUploadedAt,
+    trackingUrl: o.trackingUrl,
+    shippingAddress: {
+      street:
+        [o.shippingAddress?.line1, o.shippingAddress?.line2]
+          .filter(Boolean)
+          .join(", ") || "N/A",
+      city: o.shippingAddress?.city || "N/A",
+      state: o.shippingAddress?.state || "N/A",
+      zip: o.shippingAddress?.zip || "N/A",
+      country: o.shippingAddress?.country || "N/A",
+    },
+  }
+}
+
+async function resolveTargetOrderId(identifier: string): Promise<string> {
+  const cleanSuffix = identifier.replace(/^ord-?/i, "").toLowerCase()
+  const isObjectId = /^[0-9a-fA-F]{24}$/.test(identifier)
+  if (isObjectId) return identifier
+
+  const localMatch = mockOrders.find(
+    (o) =>
+      o.id.toLowerCase() === identifier.toLowerCase() ||
+      o.id.toLowerCase().endsWith(cleanSuffix) ||
+      o._id?.toLowerCase().endsWith(cleanSuffix)
+  )
+  if (localMatch?._id) return localMatch._id
+
+  try {
+    const listRes = await api.get<any>("/admin/orders", {
+      params: { limit: 100 },
+    })
+    const rows = listRes.data?.data?.rows || listRes.data?.rows || []
+    const found = rows.find(
+      (r: any) =>
+        r._id?.toString().toLowerCase().endsWith(cleanSuffix) ||
+        r._id?.toString().toLowerCase() === identifier.toLowerCase()
+    )
+    if (found?._id) return found._id
+  } catch {
+    // Ignore list query fallback
+  }
+
+  return identifier
+}
+
+async function extractApiErrorMessage(err: any, fallback: string): Promise<string> {
+  const data = err?.response?.data
+  if (data instanceof Blob) {
+    try {
+      const text = await data.text()
+      const parsed = JSON.parse(text)
+      if (parsed?.message) return parsed.message
+    } catch {
+      // Ignore parse failure
+    }
+  }
+  return data?.message || err?.message || fallback
+}
+
 export const ordersApi = {
   /**
    * Fetch 4 order summary cards from backend
@@ -258,27 +377,7 @@ export const ordersApi = {
       const meta = ordersRes.data?.meta || ordersRes.data?.data?.meta
 
       if (rawRows.length > 0) {
-        const orders: OrderItem[] = rawRows.map((o: any) => ({
-          id: o._id ? `ORD-${o._id.toString().slice(-4).toUpperCase()}` : "ORD-000",
-          customerName: o.user?.name || "Customer",
-          customerAvatar: o.user?.profileImage || DEFAULT_CUSTOMER_AVATAR,
-          email: o.user?.email || "customer@example.com",
-          bookTitle: o.book?.theme ? o.book.theme.replace(/_/g, " ") : "Custom Storybook",
-          bookCover: o.book?.coverImageUrl || "/books/ben.jpg",
-          booksPrinted: `${o.quantity || 1} Copy`,
-          amount: `€${(o.totalAmount || (o.quantity * o.pricePerCopy) || 0).toFixed(2)}`,
-          status: mapBackendStatusToFrontend(o.status),
-          orderDate: o.createdAt ? new Date(o.createdAt).toLocaleDateString("en-US") : "N/A",
-          createdAt: o.createdAt,
-          copies: o.quantity || 1,
-          shippingAddress: {
-            street: o.shippingAddress?.line1 || "742 Evergreen Terrace",
-            city: o.shippingAddress?.city || "Springfield",
-            state: o.shippingAddress?.state || "OR",
-            zip: o.shippingAddress?.zip || "97477",
-            country: o.shippingAddress?.country || "United States",
-          },
-        }))
+        const orders: OrderItem[] = rawRows.map((o: any) => mapBackendOrder(o))
 
         return {
           orders,
@@ -316,111 +415,97 @@ export const ordersApi = {
    */
   async getOrderById(identifier: string): Promise<OrderItem> {
     try {
-      let targetId = identifier
-      const cleanSuffix = identifier.replace(/^ord-?/i, "").toLowerCase()
-      const isObjectId = /^[0-9a-fA-F]{24}$/.test(identifier)
+      const targetId = await resolveTargetOrderId(identifier)
 
-      // 1. If identifier is a short code (e.g. "ord-b257"), resolve the 24-character ObjectId
-      if (!isObjectId) {
-        const localMatch = mockOrders.find(
-          (o) =>
-            o.id.toLowerCase() === identifier.toLowerCase() ||
-            o.id.toLowerCase().endsWith(cleanSuffix) ||
-            o._id?.toLowerCase().endsWith(cleanSuffix)
-        )
-        if (localMatch?._id) {
-          targetId = localMatch._id
-        } else {
-          try {
-            const listRes = await api.get<any>("/admin/orders", {
-              params: { limit: 100 },
-            })
-            const rows = listRes.data?.data?.rows || listRes.data?.rows || []
-            const found = rows.find(
-              (r: any) =>
-                r._id?.toString().toLowerCase().endsWith(cleanSuffix) ||
-                r._id?.toString().toLowerCase() === identifier.toLowerCase()
-            )
-            if (found?._id) {
-              targetId = found._id
-            }
-          } catch {
-            // Ignore list query fallback
-          }
-        }
-      }
-
-      // 2. Real Backend Call: GET /admin/orders/:id
+      // Real Backend Call: GET /admin/orders/:id
       const res = await api.get<any>(`/admin/orders/${targetId}`)
       const o = res.data?.data
 
       if (o) {
-        const bookPages = (o.book?.pages || []).map((p: any, idx: number) => ({
-          pageNumber: p.pageNumber || idx + 1,
-          text: p.text || "",
-          imageUrl: p.imageUrl || p.illustrationUrl || "",
-          kind: p.kind,
-          storyPageNumber: p.storyPageNumber,
-          title: p.title,
-        }))
-
-        return {
-          id: o._id ? `ORD-${o._id.toString().slice(-4).toUpperCase()}` : identifier,
-          _id: o._id,
-          customerName: o.user?.name || "Customer",
-          customerAvatar: o.user?.profileImage || DEFAULT_CUSTOMER_AVATAR,
-          email: o.user?.email || "customer@example.com",
-          memberSince: o.user?.createdAt
-            ? new Date(o.user.createdAt).toLocaleDateString("en-US")
-            : "N/A",
-          bookId: o.book?._id,
-          bookTitle:
-            o.book?.title ||
-            (o.book?.theme ? o.book.theme.replace(/_/g, " ") : "Custom Storybook"),
-          bookCover:
-            o.book?.coverImageUrl ||
-            o.book?.pages?.[0]?.imageUrl ||
-            "/books/ben.jpg",
-          bookPages: bookPages.length > 0 ? bookPages : undefined,
-          bookCreatorName: o.book?.creatorName,
-          bookForeword: o.book?.foreword,
-          bookBackCoverText: o.book?.backCoverText,
-          bookFont: o.book?.font,
-          bookTitlePosition: o.book?.titlePosition,
-          bookLanguage: o.book?.language,
-          pdfUrl: o.book?.pdfUrl,
-          booksPrinted: `${o.quantity || 1} Copy`,
-          amount: `€${Number(o.totalAmount || (o.quantity * o.pricePerCopy) || 0).toFixed(2)}`,
-          status: mapBackendStatusToFrontend(o.status),
-          rawStatus: o.status,
-          orderDate: o.createdAt
-            ? new Date(o.createdAt).toLocaleDateString("en-US", {
-                day: "numeric",
-                month: "short",
-                year: "numeric",
-              })
-            : "N/A",
-          createdAt: o.createdAt,
-          paymentMethod: o.stripeSessionId ? "Credit Card (Stripe)" : "Credit Card",
-          copies: o.quantity || 1,
-          pricePerCopy: o.pricePerCopy,
-          shippingAddress: {
-            street:
-              [o.shippingAddress?.line1, o.shippingAddress?.line2]
-                .filter(Boolean)
-                .join(", ") || "N/A",
-            city: o.shippingAddress?.city || "N/A",
-            state: o.shippingAddress?.state || "N/A",
-            zip: o.shippingAddress?.zip || "N/A",
-            country: o.shippingAddress?.country || "N/A",
-          },
-        }
+        return mapBackendOrder(o, identifier)
       }
 
       return findOrderById(identifier)
     } catch (err) {
       console.warn(`Backend order fetch for ${identifier} failed, falling back:`, err)
       return findOrderById(identifier)
+    }
+  },
+
+  /**
+   * Preview generated print PDF (cover or content) with auth token
+   * Endpoint: GET /print-api/orders/:id/preview/:file
+   */
+  async previewPrintPdf(
+    orderId: string,
+    file: "cover" | "content"
+  ): Promise<Blob> {
+    try {
+      const targetId = await resolveTargetOrderId(orderId)
+      const res = await api.get(`/print-api/orders/${targetId}/preview/${file}`, {
+        responseType: "blob",
+        timeout: 240000,
+      })
+      return new Blob([res.data], { type: "application/pdf" })
+    } catch (err) {
+      const message = await extractApiErrorMessage(err, `Failed to preview ${file} PDF`)
+      throw new Error(message)
+    }
+  },
+
+  /**
+   * Approve & send paid order to Print API
+   * Endpoint: POST /print-api/orders/:id/send
+   */
+  async sendToPrinter(
+    orderId: string
+  ): Promise<{ message: string; order: OrderItem }> {
+    try {
+      const targetId = await resolveTargetOrderId(orderId)
+      const res = await api.post<any>(
+        `/print-api/orders/${targetId}/send`,
+        undefined,
+        { timeout: 240000 }
+      )
+      const orderData = res.data?.data
+      if (!orderData) {
+        throw new Error(res.data?.message || "Unexpected response from server")
+      }
+      return {
+        message: res.data?.message || "Order sent to the printer",
+        order: mapBackendOrder(orderData, orderId),
+      }
+    } catch (err) {
+      const message = await extractApiErrorMessage(err, "Failed to send order to printer")
+      throw new Error(message)
+    }
+  },
+
+  /**
+   * Pull latest printer status from Print API
+   * Endpoint: POST /print-api/orders/:id/sync
+   */
+  async syncPrinterStatus(
+    orderId: string
+  ): Promise<{ message: string; order: OrderItem }> {
+    try {
+      const targetId = await resolveTargetOrderId(orderId)
+      const res = await api.post<any>(
+        `/print-api/orders/${targetId}/sync`,
+        undefined,
+        { timeout: 60000 }
+      )
+      const orderData = res.data?.data
+      if (!orderData) {
+        throw new Error(res.data?.message || "Unexpected response from server")
+      }
+      return {
+        message: res.data?.message || "Order status synced",
+        order: mapBackendOrder(orderData, orderId),
+      }
+    } catch (err) {
+      const message = await extractApiErrorMessage(err, "Failed to refresh printer status")
+      throw new Error(message)
     }
   },
 
@@ -433,21 +518,7 @@ export const ordersApi = {
     status: OrderItem["status"]
   ): Promise<boolean> {
     try {
-      let targetId = orderId
-      const cleanSuffix = orderId.replace(/^ord-?/i, "").toLowerCase()
-      const isObjectId = /^[0-9a-fA-F]{24}$/.test(orderId)
-
-      if (!isObjectId) {
-        const localMatch = mockOrders.find(
-          (o) =>
-            o.id.toLowerCase() === orderId.toLowerCase() ||
-            o.id.toLowerCase().endsWith(cleanSuffix) ||
-            o._id?.toLowerCase().endsWith(cleanSuffix)
-        )
-        if (localMatch?._id) {
-          targetId = localMatch._id
-        }
-      }
+      const targetId = await resolveTargetOrderId(orderId)
 
       const backendStatus = mapFrontendStatusToBackend(status)
       if (backendStatus) {

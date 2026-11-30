@@ -9,11 +9,21 @@ import {
   Save,
   BookOpen,
   Eye,
-  Download,
+  FileText,
+  Printer,
+  RefreshCw,
+  ExternalLink,
+  AlertTriangle,
+  Loader2,
 } from "lucide-react"
-import { useOrder, useUpdateOrderStatus } from "../hooks"
+import {
+  useOrder,
+  useSendToPrinter,
+  useSyncPrinterStatus,
+  useUpdateOrderStatus,
+} from "../hooks"
 import { OrderItem } from "../types"
-import { findOrderById } from "../api"
+import { findOrderById, ordersApi } from "../api"
 import { toast } from "sonner"
 import { BookReaderModal } from "@/features/userManagement/components/book-reader-modal"
 import { CustomerAvatar } from "@/components/shared/customer-avatar"
@@ -30,7 +40,7 @@ const statusOptions: Array<OrderItem["status"]> = [
 ]
 
 export function OrderDetailsView({ orderId = "ORD-258" }: OrderDetailsViewProps) {
-  const { data: order, isLoading } = useOrder(orderId)
+  const { data: order, isLoading, isError, error } = useOrder(orderId)
 
   const fallbackOrder = React.useMemo(() => findOrderById(orderId), [orderId])
   const activeOrder: OrderItem = order || fallbackOrder
@@ -41,6 +51,22 @@ export function OrderDetailsView({ orderId = "ORD-258" }: OrderDetailsViewProps)
   const [dropdownOpen, setDropdownOpen] = React.useState(false)
   const [isReaderOpen, setIsReaderOpen] = React.useState(false)
   const [readerInitialPage, setReaderInitialPage] = React.useState<number>(1)
+  const [previewingFile, setPreviewingFile] = React.useState<"cover" | "content" | null>(null)
+  const [previewError, setPreviewError] = React.useState<string>("")
+  const [previewFallback, setPreviewFallback] = React.useState<{
+    file: "cover" | "content"
+    url: string
+  } | null>(null)
+  const [sendError, setSendError] = React.useState<string>("")
+  const [syncError, setSyncError] = React.useState<string>("")
+
+  React.useEffect(() => {
+    return () => {
+      if (previewFallback?.url) {
+        URL.revokeObjectURL(previewFallback.url)
+      }
+    }
+  }, [previewFallback])
 
   React.useEffect(() => {
     if (activeOrder.status) {
@@ -61,6 +87,11 @@ export function OrderDetailsView({ orderId = "ORD-258" }: OrderDetailsViewProps)
   }, [])
 
   const updateStatusMutation = useUpdateOrderStatus()
+  const sendToPrinterMutation = useSendToPrinter()
+  const syncPrinterMutation = useSyncPrinterStatus()
+
+  const targetOrderId = activeOrder._id || activeOrder.id
+  const selectableStatusOptions: Array<OrderItem["status"]> = ["Delivered"]
 
   const handleStatusSelect = (status: OrderItem["status"]) => {
     setCurrentStatus(status)
@@ -68,13 +99,13 @@ export function OrderDetailsView({ orderId = "ORD-258" }: OrderDetailsViewProps)
   }
 
   const handleUpdateStatus = () => {
-    const targetId = activeOrder._id || activeOrder.id
+    if (currentStatus !== "Delivered" || activeOrder.status === "Delivered") return
     updateStatusMutation.mutate(
-      { orderId: targetId, status: currentStatus },
+      { orderId: targetOrderId, status: "Delivered" },
       {
         onSuccess: () => {
           toast.success("Order Status Updated", {
-            description: `Order ${activeOrder.id} status is now ${currentStatus}.`,
+            description: `Order ${activeOrder.id} status is now Delivered.`,
           })
         },
         onError: (err: any) => {
@@ -84,6 +115,57 @@ export function OrderDetailsView({ orderId = "ORD-258" }: OrderDetailsViewProps)
         },
       }
     )
+  }
+
+  const handlePreviewPdf = async (file: "cover" | "content") => {
+    if (previewingFile) return
+    setPreviewError("")
+    setPreviewingFile(file)
+    try {
+      const blob = await ordersApi.previewPrintPdf(targetOrderId, file)
+      const url = URL.createObjectURL(blob)
+      setPreviewFallback((prev) => {
+        if (prev?.url) URL.revokeObjectURL(prev.url)
+        return { file, url }
+      })
+      window.open(url, "_blank", "noopener,noreferrer")
+    } catch (err: any) {
+      const message = err?.message || `Failed to preview ${file} PDF`
+      setPreviewError(message)
+      toast.error(message)
+    } finally {
+      setPreviewingFile(null)
+    }
+  }
+
+  const handleSendToPrinter = () => {
+    if (sendToPrinterMutation.isPending) return
+    setSendError("")
+    sendToPrinterMutation.mutate(targetOrderId, {
+      onSuccess: (res) => {
+        toast.success(res.message || "Sent to printer")
+      },
+      onError: (err: any) => {
+        const message = err?.message || "Failed to send order to printer"
+        setSendError(message)
+        toast.error(message)
+      },
+    })
+  }
+
+  const handleSyncPrinter = () => {
+    if (syncPrinterMutation.isPending) return
+    setSyncError("")
+    syncPrinterMutation.mutate(targetOrderId, {
+      onSuccess: (res) => {
+        toast.success(res.message || "Printer status refreshed")
+      },
+      onError: (err: any) => {
+        const message = err?.message || "Failed to refresh printer status"
+        setSyncError(message)
+        toast.error(message)
+      },
+    })
   }
 
   // Real book pages from backend API or book cover
@@ -108,8 +190,46 @@ export function OrderDetailsView({ orderId = "ORD-258" }: OrderDetailsViewProps)
   const activeIndex = steps.findIndex((s) => s.key === currentStatus)
   const currentStepIndex = activeIndex >= 0 ? activeIndex : 1
 
+  const isPaidOrder =
+    activeOrder.rawStatus === "PRINTING" ||
+    activeOrder.rawStatus === "SHIPPED" ||
+    activeOrder.rawStatus === "DELIVERED" ||
+    Boolean(activeOrder.paidAt)
+  const isUploadedToPrinter = Boolean(activeOrder.printFilesUploadedAt)
+  const canSendToPrinter = activeOrder.rawStatus === "PRINTING" && !isUploadedToPrinter
+  const printerErrorMessage = activeOrder.printApiError || sendError
+  const formatDateTime = (value?: string) => {
+    if (!value) return "N/A"
+    const d = new Date(value)
+    if (isNaN(d.getTime())) return value
+    return d.toLocaleString("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    })
+  }
+
+  if (isLoading && !order) {
+    return (
+      <div className="w-full py-20 flex flex-col items-center justify-center gap-3 text-slate-500 font-['Nunito_Sans']">
+        <Loader2 className="w-7 h-7 animate-spin text-[#E88DA0]" />
+        <span className="text-sm font-medium">Loading order details...</span>
+      </div>
+    )
+  }
+
   return (
     <div className="flex flex-col gap-6 w-full font-['Nunito_Sans']">
+      {isError && (
+        <div className="w-full rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>
+            {(error as any)?.message || "Could not load live order details."}
+          </span>
+        </div>
+      )}
       {/* Top Header: Back Arrow + Order Details */}
       <div className="flex items-center gap-1">
         <Link
@@ -291,7 +411,7 @@ export function OrderDetailsView({ orderId = "ORD-258" }: OrderDetailsViewProps)
                   {/* Dropdown Menu */}
                   {dropdownOpen && (
                     <div className="absolute top-full left-0 mt-1 w-full sm:w-48 bg-white rounded-xl shadow-lg border border-slate-200 p-1.5 z-30 flex flex-col gap-1">
-                      {statusOptions.map((option) => {
+                      {selectableStatusOptions.map((option) => {
                         const isSelected = currentStatus === option
                         return (
                           <button
@@ -314,13 +434,26 @@ export function OrderDetailsView({ orderId = "ORD-258" }: OrderDetailsViewProps)
                 {/* Update Status Button */}
                 <button
                   type="button"
+                  disabled={
+                    updateStatusMutation.isPending ||
+                    !isPaidOrder ||
+                    activeOrder.status === "Delivered" ||
+                    currentStatus !== "Delivered"
+                  }
                   onClick={handleUpdateStatus}
-                  className="h-12 px-5 hover:bg-[#E88DA0] bg-[#DE778C] text-white rounded-lg border-l-2 border-[#E88DA0] font-semibold text-base sm:text-lg flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs active:scale-[0.99] shrink-0"
+                  className="h-12 px-5 hover:bg-[#E88DA0] bg-[#DE778C] text-white rounded-lg border-l-2 border-[#E88DA0] font-semibold text-base sm:text-lg flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs active:scale-[0.99] shrink-0 disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  <Save className="w-5 h-5 text-white" />
+                  {updateStatusMutation.isPending ? (
+                    <Loader2 className="w-5 h-5 text-white animate-spin" />
+                  ) : (
+                    <Save className="w-5 h-5 text-white" />
+                  )}
                   <span>Update Status</span>
                 </button>
               </div>
+              <p className="text-xs text-slate-500">
+                Only Delivered can be set manually. All other statuses are maintained automatically by the print shop.
+              </p>
             </div>
 
 
@@ -373,6 +506,26 @@ export function OrderDetailsView({ orderId = "ORD-258" }: OrderDetailsViewProps)
                 </span>
               </div>
 
+              {/* Gift box */}
+              <div className="py-3 flex items-center justify-between text-base">
+                <span className="text-stone-900 font-semibold">Gift box:</span>
+                <span className="text-slate-600 font-normal">
+                  {activeOrder.giftBox
+                    ? `Yes${activeOrder.giftBoxFee ? ` (€${Number(activeOrder.giftBoxFee).toFixed(2)})` : ""}`
+                    : "No"}
+                </span>
+              </div>
+
+              {/* Shipping fee */}
+              {typeof activeOrder.shippingFee === "number" && activeOrder.shippingFee > 0 && (
+                <div className="py-3 flex items-center justify-between text-base">
+                  <span className="text-stone-900 font-semibold">Shipping fee:</span>
+                  <span className="text-slate-600 font-normal">
+                    €{Number(activeOrder.shippingFee).toFixed(2)}
+                  </span>
+                </div>
+              )}
+
               {/* Total Amount */}
               <div className="py-3 flex items-center justify-between text-base">
                 <span className="text-stone-900 font-semibold">Total amount:</span>
@@ -383,6 +536,265 @@ export function OrderDetailsView({ orderId = "ORD-258" }: OrderDetailsViewProps)
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Print shop panel */}
+      <div className="w-full bg-white rounded-2xl p-6 border border-neutral-200/80 shadow-2xs flex flex-col gap-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-[#FFF1F4] text-[#DE778C] flex items-center justify-center">
+              <Printer className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-stone-900 text-lg font-bold">Print shop</h2>
+              <p className="text-slate-400 text-sm">
+                Preview print PDFs, send order for production, and track printer status.
+              </p>
+            </div>
+          </div>
+
+          {/* Printer status badge */}
+          <div>
+            {!isUploadedToPrinter ? (
+              <span className="inline-flex items-center px-3 py-1 rounded-lg text-sm font-medium bg-slate-100 text-slate-600 border border-slate-200">
+                Not sent
+              </span>
+            ) : activeOrder.printApiStatus === "Shipped" ? (
+              <span className="inline-flex items-center px-3 py-1 rounded-lg text-sm font-medium bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
+                Shipped
+              </span>
+            ) : activeOrder.printApiStatus === "Cancelled" ? (
+              <span className="inline-flex items-center px-3 py-1 rounded-lg text-sm font-medium bg-red-500/10 text-red-600 border border-red-500/20">
+                Cancelled
+              </span>
+            ) : (
+              <span className="inline-flex items-center px-3 py-1 rounded-lg text-sm font-medium bg-blue-500/10 text-blue-600 border border-blue-500/20">
+                {activeOrder.printApiStatus || "At printer"}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Cancelled warning */}
+        {activeOrder.printApiStatus === "Cancelled" && (
+          <div
+            role="alert"
+            className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 flex items-center gap-2.5"
+          >
+            <AlertTriangle className="w-5 h-5 shrink-0 text-red-600" />
+            <span className="font-semibold">
+              Cancelled by the print shop — needs follow-up
+            </span>
+          </div>
+        )}
+
+        {/* Halfway send failure error box + Retry send */}
+        {!isUploadedToPrinter && printerErrorMessage && (
+          <div
+            role="alert"
+            className="rounded-xl border border-red-200 bg-red-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <div className="flex items-start gap-2.5 text-sm text-red-700">
+              <AlertTriangle className="w-5 h-5 shrink-0 text-red-600 mt-0.5" />
+              <div>
+                <p className="font-semibold">Send to printer failed</p>
+                <p className="mt-0.5 break-words">{printerErrorMessage}</p>
+              </div>
+            </div>
+            {canSendToPrinter && (
+              <button
+                type="button"
+                disabled={sendToPrinterMutation.isPending}
+                onClick={handleSendToPrinter}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-semibold transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shrink-0"
+              >
+                {sendToPrinterMutation.isPending ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Retrying…</span>
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw className="w-4 h-4" />
+                    <span>Retry send</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Sync error box */}
+        {syncError && (
+          <div
+            role="alert"
+            className="rounded-xl border border-red-200 bg-red-50 p-3.5 text-sm text-red-700 flex items-center gap-2"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{syncError}</span>
+          </div>
+        )}
+
+        {/* Preview error box */}
+        {previewError && (
+          <div
+            role="alert"
+            className="rounded-xl border border-red-200 bg-red-50 p-3.5 text-sm text-red-700 flex items-center gap-2"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{previewError}</span>
+          </div>
+        )}
+
+        {/* Print metadata when sent (or partially created) */}
+        {(isUploadedToPrinter || activeOrder.printApiOrderId) && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-xl bg-neutral-50 border border-neutral-100 p-4 text-sm">
+            <div>
+              <span className="block text-xs text-slate-400 font-medium">Print API Order ID</span>
+              <span className="font-mono font-semibold text-stone-900">
+                {activeOrder.printApiOrderId || "N/A"}
+              </span>
+            </div>
+            <div>
+              <span className="block text-xs text-slate-400 font-medium">Printer Status</span>
+              <span className="font-semibold text-stone-900">
+                {activeOrder.printApiStatus || "N/A"}
+              </span>
+            </div>
+            <div>
+              <span className="block text-xs text-slate-400 font-medium">Sent At</span>
+              <span className="font-semibold text-stone-900">
+                {formatDateTime(activeOrder.printApiSentAt)}
+              </span>
+            </div>
+            <div>
+              <span className="block text-xs text-slate-400 font-medium">Order Status / Pages</span>
+              <span className="font-semibold text-stone-900">
+                {activeOrder.rawStatus || activeOrder.status}
+                {activeOrder.printPageCount ? ` • ${activeOrder.printPageCount} pages` : ""}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Tracking link when shipped */}
+        {activeOrder.trackingUrl && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-sm text-emerald-900">
+              <span className="font-semibold">Tracking link: </span>
+              <span className="break-all font-mono text-xs sm:text-sm">
+                {activeOrder.trackingUrl}
+              </span>
+            </div>
+            <a
+              href={activeOrder.trackingUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold transition-colors shrink-0"
+            >
+              <span>Open tracking</span>
+              <ExternalLink className="w-4 h-4" />
+            </a>
+          </div>
+        )}
+
+        {/* Action buttons */}
+        {!isPaidOrder ? (
+          <p className="text-sm text-slate-500">
+            Print preview and printer actions become available once this order is paid.
+          </p>
+        ) : (
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              disabled={previewingFile !== null}
+              onClick={() => void handlePreviewPdf("cover")}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-stone-900 text-sm font-semibold transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              {previewingFile === "cover" ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin text-[#DE778C]" />
+                  <span>Building cover PDF…</span>
+                </>
+              ) : (
+                <>
+                  <FileText className="w-4 h-4 text-[#DE778C]" />
+                  <span>Preview cover</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={previewingFile !== null}
+              onClick={() => void handlePreviewPdf("content")}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-stone-900 text-sm font-semibold transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              {previewingFile === "content" ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin text-[#DE778C]" />
+                  <span>Building pages PDF…</span>
+                </>
+              ) : (
+                <>
+                  <BookOpen className="w-4 h-4 text-[#DE778C]" />
+                  <span>Preview pages</span>
+                </>
+              )}
+            </button>
+
+            {canSendToPrinter && !activeOrder.printApiError && (
+              <button
+                type="button"
+                disabled={sendToPrinterMutation.isPending}
+                onClick={handleSendToPrinter}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#DE778C] hover:bg-[#CF6277] text-white text-sm font-semibold transition-colors cursor-pointer shadow-xs disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {sendToPrinterMutation.isPending ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Sending to printer…</span>
+                  </>
+                ) : (
+                  <>
+                    <Printer className="w-4 h-4" />
+                    <span>Send to printer</span>
+                  </>
+                )}
+              </button>
+            )}
+
+            {isUploadedToPrinter && (
+              <button
+                type="button"
+                disabled={syncPrinterMutation.isPending}
+                onClick={handleSyncPrinter}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors cursor-pointer shadow-xs disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 ${syncPrinterMutation.isPending ? "animate-spin" : ""}`}
+                />
+                <span>
+                  {syncPrinterMutation.isPending ? "Refreshing…" : "Refresh printer status"}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {previewFallback && (
+          <div className="text-xs text-slate-500">
+            Generated {previewFallback.file} PDF ready:{" "}
+            <a
+              href={previewFallback.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-semibold text-[#DE778C] underline underline-offset-2"
+            >
+              Open {previewFallback.file} PDF in new tab
+            </a>
+          </div>
+        )}
       </div>
 
       {/* Book Preview Section with Real Pages */}

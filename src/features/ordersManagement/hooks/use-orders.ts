@@ -60,3 +60,32 @@ export function useDeleteOrder() {
     },
   })
 }
+
+export function useSendToPrinter() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (orderId: string) => ordersApi.sendToPrinter(orderId),
+    onSuccess: (result, orderId) => {
+      queryClient.invalidateQueries({ queryKey: ORDERS_QUERY_KEY })
+      queryClient.invalidateQueries({ queryKey: ORDER_CARDS_QUERY_KEY })
+      queryClient.setQueryData([...ORDERS_QUERY_KEY, orderId], result.order)
+    },
+    onError: (_, orderId) => {
+      // Refresh order detail in case backend saved printApiError midway through send.
+      queryClient.invalidateQueries({ queryKey: [...ORDERS_QUERY_KEY, orderId] })
+      queryClient.invalidateQueries({ queryKey: ORDERS_QUERY_KEY })
+    },
+  })
+}
+
+export function useSyncPrinterStatus() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (orderId: string) => ordersApi.syncPrinterStatus(orderId),
+    onSuccess: (result, orderId) => {
+      queryClient.invalidateQueries({ queryKey: ORDERS_QUERY_KEY })
+      queryClient.invalidateQueries({ queryKey: ORDER_CARDS_QUERY_KEY })
+      queryClient.setQueryData([...ORDERS_QUERY_KEY, orderId], result.order)
+    },
+  })
+}
